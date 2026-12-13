@@ -1,0 +1,20 @@
+{
+  "name": "biliraffle",
+  "version": "1.0.0",
+  "description": "B站动态与预约自动抽奖工具 — 一键发现、官方核验、拟人参与、中奖检测与过期清理",
+  "type": "module",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "cli": "node src/cli.js",
+    "once": "node src/cli.js run",
+    "scan": "node src/cli.js scan",
+    "login": "node src/cli.js login",
+    "check": "node src/cli.js check",
+    "clean": "node src/cli.js clean",
+    "test": "node --test tests/*.test.js"
+  },
+  "dependencies": {
+    "qrcode": "^1.5.4"
+  }
+}

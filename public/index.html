@@ -1,0 +1,964 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BiliRaffle — B站自动抽奖控制台</title>
+  <style>
+    :root {
+      --bg: #0f1117;
+      --panel: #171a23;
+      --panel-hover: #1e222f;
+      --border: #262b3a;
+      --text: #e6eaf2;
+      --muted: #8b94a8;
+      --pink: #fb7299;
+      --pink-hover: #ff85a8;
+      --cyan: #23ade5;
+      --green: #22c55e;
+      --amber: #f59e0b;
+      --red: #ef4444;
+      --radius: 12px;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    a { color: var(--cyan); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .container {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 20px;
+    }
+    .header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 18px 22px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      margin-bottom: 16px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .brand-logo {
+      width: 42px;
+      height: 42px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, var(--pink), var(--cyan));
+      display: grid;
+      place-items: center;
+      font-size: 22px;
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 20px;
+      letter-spacing: 0.3px;
+    }
+    .brand p {
+      margin: 2px 0 0;
+      color: var(--muted);
+      font-size: 12px;
+    }
+    .account-box {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .avatar {
+      width: 38px;
+      height: 38px;
+      border-radius: 50%;
+      border: 2px solid var(--pink);
+      object-fit: cover;
+      background: #232836;
+    }
+    .btn {
+      border: none;
+      border-radius: 8px;
+      padding: 9px 16px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: 0.15s ease;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: #fff;
+      background: #2a3042;
+    }
+    .btn:hover:not(:disabled) { filter: brightness(1.1); transform: translateY(-1px); }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn-primary { background: linear-gradient(135deg, var(--pink), #e85d86); }
+    .btn-cyan { background: linear-gradient(135deg, var(--cyan), #1a8fc0); }
+    .btn-green { background: #16a34a; }
+    .btn-danger { background: var(--red); }
+    .btn-ghost { background: transparent; border: 1px solid var(--border); color: var(--text); }
+
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    .stat-card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 16px;
+    }
+    .stat-label { font-size: 12px; color: var(--muted); }
+    .stat-value { font-size: 24px; font-weight: 700; margin-top: 4px; }
+    .stat-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+
+    .action-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 18px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      margin-bottom: 16px;
+    }
+    .action-group { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 12px;
+      background: #1f2433;
+      border: 1px solid var(--border);
+      color: var(--text);
+      max-width: 460px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .dot {
+      width: 8px; height: 8px; border-radius: 50%; background: var(--green); flex-shrink: 0;
+    }
+    .dot.busy { background: var(--amber); animation: pulse 1.2s infinite; }
+    @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+
+    .tabs {
+      display: flex;
+      gap: 6px;
+      margin-bottom: 14px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 8px;
+    }
+    .tab-btn {
+      background: transparent;
+      border: none;
+      color: var(--muted);
+      padding: 8px 16px;
+      border-radius: 8px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .tab-btn.active {
+      background: rgba(251, 114, 153, 0.15);
+      color: var(--pink);
+    }
+    .tab-panel { display: none; }
+    .tab-panel.active { display: block; }
+
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px;
+      margin-bottom: 14px;
+    }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .badge-official { background: rgba(251, 114, 153, 0.18); color: var(--pink); }
+    .badge-reserve { background: rgba(35, 173, 229, 0.18); color: var(--cyan); }
+    .badge-keyword { background: rgba(245, 158, 11, 0.18); color: var(--amber); }
+    .badge-done { background: rgba(34, 197, 94, 0.18); color: var(--green); }
+    .badge-win { background: rgba(239, 68, 68, 0.25); color: #fca5a5; }
+    .badge-priority { background: rgba(245, 158, 11, 0.25); color: #fcd34d; border: 1px solid rgba(245, 158, 11, 0.45); }
+
+    .raffle-list { display: flex; flex-direction: column; gap: 10px; }
+    .raffle-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 12px;
+      padding: 12px 14px;
+      background: #12151e;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+    }
+    .raffle-item.priority {
+      border-left: 3px solid var(--amber);
+      background: #171822;
+    }
+    .raffle-item.done { opacity: 0.58; }
+    .raffle-main { flex: 1; min-width: 0; }
+    .raffle-title { font-weight: 600; font-size: 14px; margin: 4px 0; }
+    .raffle-meta { font-size: 12px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 10px; }
+    .raffle-prizes { font-size: 12px; color: #f9a8d4; margin-top: 4px; }
+
+    .form-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 14px;
+    }
+    .field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
+    .field label { font-size: 12px; color: var(--muted); font-weight: 600; }
+    input[type="text"], input[type="number"], input[type="time"], select, textarea {
+      background: #0f121a;
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 13px;
+      font-family: inherit;
+    }
+    textarea { min-height: 76px; resize: vertical; }
+    .check-row { display: flex; align-items: center; gap: 8px; font-size: 13px; margin: 6px 0; }
+
+    .log-box {
+      font-family: Consolas, Menlo, monospace;
+      font-size: 12px;
+      background: #0b0d13;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+      max-height: 480px;
+      overflow-y: auto;
+    }
+    .log-line { padding: 4px 0; border-bottom: 1px solid #181c26; }
+    .log-info { color: #cbd5e1; }
+    .log-warn { color: var(--amber); }
+    .log-error { color: #f87171; }
+
+    .modal-backdrop {
+      position: fixed; inset: 0; background: rgba(0,0,0,0.68);
+      display: none; align-items: center; justify-content: center; z-index: 100;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      width: 420px;
+      max-width: 92vw;
+      padding: 20px;
+    }
+    .qr-box {
+      background: #fff;
+      border-radius: 10px;
+      width: 220px;
+      height: 220px;
+      margin: 14px auto;
+      display: grid;
+      place-items: center;
+      overflow: hidden;
+    }
+    .toast {
+      position: fixed;
+      bottom: 24px;
+      right: 24px;
+      background: #1f2433;
+      border: 1px solid var(--pink);
+      color: #fff;
+      padding: 10px 16px;
+      border-radius: 10px;
+      font-size: 13px;
+      display: none;
+      z-index: 200;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.4);
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <div class="brand">
+        <div class="brand-logo">🎁</div>
+        <div>
+          <h1>BiliRaffle</h1>
+          <p>B站全渠道自动发现 · 官方核验 · 拟人参与 · 中奖检测 · 过期清理</p>
+        </div>
+      </div>
+      <div class="account-box" id="accountBox">
+        <button class="btn btn-primary" onclick="openLoginModal()">扫码 / Cookie 登录</button>
+      </div>
+    </div>
+
+    <div class="stats-grid">
+      <div class="stat-card">
+        <div class="stat-label">今日动态抽奖</div>
+        <div class="stat-value" id="statTodayDyn">0 / 35</div>
+        <div class="stat-sub">每日上限保护防风控</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">今日预约抽奖</div>
+        <div class="stat-value" id="statTodayRes">0 / 80</div>
+        <div class="stat-sub">不发动态、零污染、高性价比</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">当前发现有效抽奖</div>
+        <div class="stat-value" id="statDiscovered">0</div>
+        <div class="stat-sub" id="statDiscoveredAt">尚未扫描</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">累计参与 / 中奖</div>
+        <div class="stat-value" id="statTotal">0 / 0</div>
+        <div class="stat-sub">自动去重，绝不重复转发</div>
+      </div>
+    </div>
+
+    <div class="action-bar">
+      <div class="action-group">
+        <button class="btn btn-primary" id="btnOneClick" onclick="triggerOneClick()">🚀 一键发现并参与所有抽奖</button>
+        <button class="btn btn-cyan" id="btnScan" onclick="triggerScan()">🔍 仅扫描发现</button>
+        <button class="btn btn-green" id="btnCheckWins" onclick="triggerCheckWins()">🎉 检测中奖</button>
+        <button class="btn btn-ghost" id="btnClean" onclick="triggerClean()">🧹 清理已开奖</button>
+        <button class="btn btn-danger" id="btnStop" onclick="triggerStop()" style="display:none;">🛑 停止任务</button>
+      </div>
+      <div class="status-pill" id="statusPill">
+        <span class="dot" id="statusDot"></span>
+        <span id="statusText">就绪</span>
+      </div>
+    </div>
+
+    <div class="tabs">
+      <button class="tab-btn active" data-tab="pool" onclick="switchTab('pool')">抽奖池</button>
+      <button class="tab-btn" data-tab="history" onclick="switchTab('history')">参与记录 & 中奖</button>
+      <button class="tab-btn" data-tab="settings" onclick="switchTab('settings')">策略与定时配置</button>
+      <button class="tab-btn" data-tab="logs" onclick="switchTab('logs')">运行日志</button>
+    </div>
+
+    <!-- Tab 1: 抽奖池 -->
+    <div id="tab-pool" class="tab-panel active">
+      <div class="card">
+        <div style="display:flex;flex-wrap:wrap;gap:10px;justify-content:space-between;align-items:center;margin-bottom:12px;">
+          <div style="display:flex;gap:8px;align-items:center;">
+            <button class="btn btn-primary" onclick="participateSelected()">▶ 参与已选 / 全部未参与</button>
+            <button class="btn btn-ghost" onclick="toggleSelectAll()">全选未参与</button>
+            <span id="poolSummary" style="font-size:12px;color:var(--muted);"></span>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;flex:1;max-width:460px;">
+            <input type="text" id="manualUrlInput" placeholder="可选：粘贴 B站动态链接 (t.bilibili.com/...) 手动核验" style="flex:1;" />
+            <button class="btn btn-ghost" onclick="importManualUrl()">导入核验</button>
+          </div>
+        </div>
+        <div id="raffleList" class="raffle-list">
+          <div style="color:var(--muted);text-align:center;padding:30px;">点击上方「🔍 仅扫描发现」或「🚀 一键发现并参与所有抽奖」开始自动搜集今日全站抽奖</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Tab 2: 参与记录 & 中奖 -->
+    <div id="tab-history" class="tab-panel">
+      <div class="card" id="winsCard" style="display:none;border-color:var(--pink);">
+        <h3 style="margin:0 0 10px;color:var(--pink);">🎉 中奖记录</h3>
+        <div id="winsList"></div>
+      </div>
+      <div class="card">
+        <h3 style="margin:0 0 12px;font-size:15px;">历史参与记录</h3>
+        <div id="historyList" class="raffle-list"></div>
+      </div>
+    </div>
+
+    <!-- Tab 3: 配置 -->
+    <div id="tab-settings" class="tab-panel">
+      <div class="card">
+        <h3 style="margin:0 0 14px;font-size:15px;">安全风控与参与策略</h3>
+        <div class="form-grid">
+          <div class="field">
+            <label>每日动态抽奖上限</label>
+            <input type="number" id="cfgDailyMaxDynamic" min="1" max="200" />
+          </div>
+          <div class="field">
+            <label>每日预约抽奖上限</label>
+            <input type="number" id="cfgDailyMaxReserve" min="1" max="300" />
+          </div>
+          <div class="field">
+            <label>最小操作间隔（毫秒）</label>
+            <input type="number" id="cfgMinDelayMs" min="2000" step="500" />
+          </div>
+          <div class="field">
+            <label>最大操作间隔（毫秒）</label>
+            <input type="number" id="cfgMaxDelayMs" min="3000" step="500" />
+          </div>
+          <div class="field">
+            <label>专属抽奖关注分组名（便于后期清理）</label>
+            <input type="text" id="cfgFollowTagName" />
+          </div>
+          <div class="field">
+            <label>最长等待开奖天数（超过则跳过）</label>
+            <input type="number" id="cfgMaxLotteryDaysAhead" min="1" max="365" />
+          </div>
+        </div>
+        <div style="margin-top:8px;">
+          <label class="check-row"><input type="checkbox" id="cfgOfficialOnly" /> 仅参与 B站官方核验抽奖（互动抽奖 + 预约抽奖，推荐开启，防假抽奖）</label>
+          <label class="check-row"><input type="checkbox" id="cfgEnableReserve" /> 自动参与直播/视频预约抽奖（强烈推荐：零动态污染、风控极低）</label>
+          <label class="check-row"><input type="checkbox" id="cfgEnableLike" /> 参与动态抽奖时顺便点赞</label>
+          <label class="check-row"><input type="checkbox" id="cfgScanFollowingFeed" /> 扫描当前账号「已关注 UP 主」动态流</label>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin:0 0 14px;font-size:15px;">重点优先关注（置顶最先参与、清理不取关）</h3>
+        <div class="form-grid">
+          <div class="field">
+            <label>重点优先关键词（逗号分隔）</label>
+            <input type="text" id="cfgPriorityKeywords" />
+          </div>
+          <div class="field">
+            <label>重点优先官方 UID（逗号分隔）</label>
+            <input type="text" id="cfgPriorityUids" />
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin:0 0 14px;font-size:15px;">发现渠道与屏蔽词</h3>
+        <div class="form-grid">
+          <div class="field">
+            <label>每日抽奖合集专栏关键词（逗号分隔）</label>
+            <input type="text" id="cfgArticleKeywords" />
+          </div>
+          <div class="field">
+            <label>抽奖话题 ID（逗号分隔）</label>
+            <input type="text" id="cfgTopicIds" />
+          </div>
+          <div class="field">
+            <label>监控的抽奖播报 UP 主 UID（逗号分隔，可自由添加）</label>
+            <input type="text" id="cfgMonitorUids" placeholder="例如: 123456, 789012" />
+          </div>
+          <div class="field">
+            <label>屏蔽关键词（逗号分隔）</label>
+            <input type="text" id="cfgBlockKeywords" />
+          </div>
+        </div>
+        <div class="field">
+          <label>随机转发文案（每行一条）</label>
+          <textarea id="cfgRepostTexts"></textarea>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin:0 0 14px;font-size:15px;">每日定时挂机 & 中奖推送 Webhook</h3>
+        <div class="form-grid">
+          <div>
+            <label class="check-row"><input type="checkbox" id="cfgScheduleEnabled" /> 开启每日自动运行（保持本程序后台运行即可）</label>
+            <div class="field">
+              <label>每天自动执行时间</label>
+              <input type="time" id="cfgDailyTime" />
+            </div>
+            <label class="check-row"><input type="checkbox" id="cfgAutoCheckWins" /> 每日跑完后自动检测中奖通知</label>
+          </div>
+          <div>
+            <label class="check-row"><input type="checkbox" id="cfgWebhookEnabled" /> 开启 Webhook 推送（中奖/日报通知）</label>
+            <div class="field">
+              <label>推送类型</label>
+              <select id="cfgWebhookType">
+                <option value="serverchan">Server酱 (Turbo)</option>
+                <option value="wecom">企业微信机器人</option>
+                <option value="dingtalk">钉钉机器人</option>
+                <option value="feishu">飞书机器人</option>
+                <option value="bark">Bark (iOS)</option>
+                <option value="custom">自定义 JSON Webhook</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>Webhook URL</label>
+              <input type="text" id="cfgWebhookUrl" placeholder="https://..." />
+            </div>
+            <button class="btn btn-ghost" onclick="testWebhook()">发送测试通知</button>
+          </div>
+        </div>
+        <div style="margin-top:14px;">
+          <button class="btn btn-primary" onclick="saveSettings()">💾 保存全部配置</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Tab 4: 日志 -->
+    <div id="tab-logs" class="tab-panel">
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+          <h3 style="margin:0;font-size:15px;">实时运行日志</h3>
+          <button class="btn btn-ghost" onclick="loadLogs()">刷新日志</button>
+        </div>
+        <div id="logBox" class="log-box"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 登录弹窗 -->
+  <div class="modal-backdrop" id="loginModal">
+    <div class="modal">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <h3 style="margin:0;">登录 B站小号</h3>
+        <button class="btn btn-ghost" onclick="closeLoginModal()">✕</button>
+      </div>
+      <div style="text-align:center;margin-top:12px;">
+        <div class="qr-box" id="qrBox"><span style="color:#666;font-size:12px;">加载二维码中...</span></div>
+        <div id="qrStatus" style="font-size:13px;color:var(--cyan);">请用手机 B站 App 扫码登录</div>
+        <button class="btn btn-ghost" style="margin-top:8px;" onclick="refreshQr()">刷新二维码</button>
+      </div>
+      <hr style="border:none;border-top:1px solid var(--border);margin:16px 0;" />
+      <div class="field">
+        <label>或者手动粘贴浏览器 Cookie（需含 SESSDATA 和 bili_jct）</label>
+        <textarea id="manualCookieInput" placeholder="SESSDATA=...; bili_jct=...; DedeUserID=..."></textarea>
+      </div>
+      <button class="btn btn-primary" style="width:100%;justify-content:center;" onclick="submitManualCookie()">使用 Cookie 登录</button>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    let currentState = null;
+    let discoveredItems = [];
+    let qrPollTimer = null;
+    let currentQrKey = '';
+    let configLoaded = false;
+
+    function toast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.style.display = 'block';
+      clearTimeout(el._t);
+      el._t = setTimeout(() => { el.style.display = 'none'; }, 3200);
+    }
+
+    async function api(url, method = 'GET', body = null) {
+      const opts = { method, headers: {} };
+      if (body !== null) {
+        opts.headers['Content-Type'] = 'application/json';
+        opts.body = JSON.stringify(body);
+      }
+      const res = await fetch(url, opts);
+      const data = await res.json();
+      if (!res.ok || data.ok === false) {
+        throw new Error(data.error || '请求失败');
+      }
+      return data;
+    }
+
+    function fmtTime(tsSec) {
+      if (!tsSec) return '见动态';
+      const d = new Date(tsSec * 1000);
+      return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    }
+
+    function escapeHtml(str) {
+      return String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function switchTab(name) {
+      document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
+      document.querySelectorAll('.tab-panel').forEach((p) => p.classList.toggle('active', p.id === `tab-${name}`));
+      if (name === 'history') loadHistory();
+      if (name === 'logs') loadLogs();
+    }
+
+    async function refreshState() {
+      try {
+        const data = await api('/api/state');
+        currentState = data;
+
+        const accBox = document.getElementById('accountBox');
+        if (data.user) {
+          accBox.innerHTML = `
+            <img class="avatar" src="${escapeHtml(data.user.face)}" referrerpolicy="no-referrer" alt="" />
+            <div>
+              <div style="font-weight:600;font-size:14px;">${escapeHtml(data.user.uname)} <span class="badge badge-official">Lv.${data.user.level}</span></div>
+              <div style="font-size:12px;color:var(--muted);">UID: ${escapeHtml(data.user.mid)} · 硬币: ${data.user.coins}</div>
+            </div>
+            <button class="btn btn-ghost" onclick="logout()">退出</button>
+          `;
+        } else {
+          accBox.innerHTML = `<button class="btn btn-primary" onclick="openLoginModal()">扫码 / Cookie 登录</button>`;
+        }
+
+        document.getElementById('statTodayDyn').textContent = `${data.todayStats.dynamic} / ${data.config.dailyMaxDynamic}`;
+        document.getElementById('statTodayRes').textContent = `${data.todayStats.reserve} / ${data.config.dailyMaxReserve}`;
+        document.getElementById('statDiscovered').textContent = data.discoveredCount;
+        document.getElementById('statDiscoveredAt').textContent = data.discoveredUpdatedAt
+          ? `更新于 ${new Date(data.discoveredUpdatedAt).toLocaleTimeString()}`
+          : '尚未扫描';
+        document.getElementById('statTotal').textContent = `${data.totalParticipated} / ${data.totalWins}`;
+
+        const busy = Boolean(data.task?.running);
+        document.getElementById('statusDot').className = busy ? 'dot busy' : 'dot';
+        document.getElementById('statusText').textContent = data.task?.message || '就绪';
+        document.getElementById('btnOneClick').disabled = busy;
+        document.getElementById('btnScan').disabled = busy;
+        document.getElementById('btnCheckWins').disabled = busy;
+        document.getElementById('btnClean').disabled = busy;
+        document.getElementById('btnStop').style.display = busy ? 'inline-flex' : 'none';
+
+        if (!configLoaded) {
+          fillConfigForm(data.config);
+          configLoaded = true;
+        }
+      } catch (err) {
+        console.error(err);
+      }
+    }
+
+    async function loadDiscovered() {
+      const data = await api('/api/discovered');
+      discoveredItems = data.items || [];
+      const pendingCount = discoveredItems.filter((i) => !i.alreadyParticipated).length;
+      document.getElementById('poolSummary').textContent = `共 ${discoveredItems.length} 个有效抽奖，待参与 ${pendingCount} 个`;
+
+      const listEl = document.getElementById('raffleList');
+      if (!discoveredItems.length) {
+        listEl.innerHTML = `<div style="color:var(--muted);text-align:center;padding:30px;">暂无发现记录，请点击「🔍 仅扫描发现」或「🚀 一键发现并参与所有抽奖」</div>`;
+        return;
+      }
+
+      listEl.innerHTML = discoveredItems.map((item) => {
+        const badge = item.kind === 'reserve'
+          ? '<span class="badge badge-reserve">官方预约</span>'
+          : item.kind === 'official'
+            ? '<span class="badge badge-official">官方互动</span>'
+            : '<span class="badge badge-keyword">普通抽奖</span>';
+        const priorityBadge = item.isPriority ? '<span class="badge badge-priority">⭐ 重点优先</span>' : '';
+        const doneBadge = item.alreadyParticipated ? '<span class="badge badge-done">已参与</span>' : '';
+        const prizes = (item.prizes || []).map(escapeHtml).join(' | ');
+        return `
+          <div class="raffle-item ${item.alreadyParticipated ? 'done' : ''} ${item.isPriority ? 'priority' : ''}">
+            <input type="checkbox" class="pool-check" value="${escapeHtml(item.uniqueKey)}" ${item.alreadyParticipated ? 'disabled' : ''} style="margin-top:5px;" />
+            <div class="raffle-main">
+              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                ${priorityBadge} ${badge} ${doneBadge}
+                <span style="font-size:12px;color:var(--muted);">UP: ${escapeHtml(item.upName)}</span>
+                <span style="font-size:12px;color:var(--muted);">来源: ${escapeHtml(item.source)}</span>
+                ${item.lotteryTime ? `<span style="font-size:12px;color:var(--amber);">开奖: ${fmtTime(item.lotteryTime)}</span>` : ''}
+              </div>
+              <div class="raffle-title">${escapeHtml(item.title)}</div>
+              ${prizes ? `<div class="raffle-prizes">🎁 ${prizes}</div>` : ''}
+              <div class="raffle-meta" style="margin-top:4px;">
+                <a href="${escapeHtml(item.url)}" target="_blank" rel="noreferrer">查看原动态 ↗</a>
+                ${item.requirements?.needComment ? '<span>需评论</span>' : ''}
+                ${item.requirements?.atNum > 0 ? `<span style="color:var(--amber);">提示: 要求@${item.requirements.atNum}人</span>` : ''}
+              </div>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    async function loadHistory() {
+      const data = await api('/api/history');
+      const winsCard = document.getElementById('winsCard');
+      if (data.wins?.length) {
+        winsCard.style.display = 'block';
+        document.getElementById('winsList').innerHTML = data.wins.map((w) => `
+          <div class="raffle-item">
+            <div class="raffle-main">
+              <span class="badge badge-win">已中奖</span>
+              <span style="font-weight:600;margin-left:6px;">${escapeHtml(w.title)}</span>
+              <div class="raffle-meta" style="margin-top:4px;">
+                <span>UP: ${escapeHtml(w.upName)}</span>
+                <a href="${escapeHtml(w.url)}" target="_blank">查看详情 ↗</a>
+              </div>
+            </div>
+          </div>
+        `).join('');
+      } else {
+        winsCard.style.display = 'none';
+      }
+
+      const listEl = document.getElementById('historyList');
+      if (!data.items?.length) {
+        listEl.innerHTML = `<div style="color:var(--muted);text-align:center;padding:24px;">还没有参与记录</div>`;
+        return;
+      }
+      listEl.innerHTML = data.items.slice(0, 100).map((it) => `
+        <div class="raffle-item">
+          <div class="raffle-main">
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+              <span class="badge ${it.kind === 'reserve' ? 'badge-reserve' : 'badge-official'}">${it.kind === 'reserve' ? '预约' : '互动'}</span>
+              ${it.won ? '<span class="badge badge-win">🎉 中奖</span>' : ''}
+              ${it.cleaned ? '<span class="badge badge-done">已清理</span>' : ''}
+              <span style="font-size:12px;color:var(--muted);">UP: ${escapeHtml(it.upName)}</span>
+              <span style="font-size:12px;color:var(--muted);">参与于 ${new Date(it.participatedAt).toLocaleString()}</span>
+            </div>
+            <div class="raffle-title">${escapeHtml(it.title)}</div>
+            <div class="raffle-meta">
+              <a href="${escapeHtml(it.url)}" target="_blank">原动态 ↗</a>
+              ${it.lotteryTime ? `<span>开奖时间: ${fmtTime(it.lotteryTime)}</span>` : ''}
+            </div>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    async function loadLogs() {
+      const data = await api('/api/logs');
+      const box = document.getElementById('logBox');
+      box.innerHTML = (data.logs || []).map((l) => `
+        <div class="log-line log-${escapeHtml(l.level)}">
+          [${new Date(l.time).toLocaleTimeString()}] [${l.level.toUpperCase()}] ${escapeHtml(l.message)}
+        </div>
+      `).join('') || '<div style="color:var(--muted);">暂无日志</div>';
+    }
+
+    function fillConfigForm(cfg) {
+      document.getElementById('cfgDailyMaxDynamic').value = cfg.dailyMaxDynamic;
+      document.getElementById('cfgDailyMaxReserve').value = cfg.dailyMaxReserve;
+      document.getElementById('cfgMinDelayMs').value = cfg.minDelayMs;
+      document.getElementById('cfgMaxDelayMs').value = cfg.maxDelayMs;
+      document.getElementById('cfgFollowTagName').value = cfg.followTagName || '';
+      document.getElementById('cfgMaxLotteryDaysAhead').value = cfg.maxLotteryDaysAhead;
+      document.getElementById('cfgOfficialOnly').checked = Boolean(cfg.officialOnly);
+      document.getElementById('cfgEnableReserve').checked = Boolean(cfg.enableReserve);
+      document.getElementById('cfgEnableLike').checked = Boolean(cfg.enableLike);
+      document.getElementById('cfgScanFollowingFeed').checked = Boolean(cfg.sources?.scanFollowingFeed);
+      document.getElementById('cfgPriorityKeywords').value = (cfg.priorityKeywords || []).join(', ');
+      document.getElementById('cfgPriorityUids').value = (cfg.priorityUids || []).join(', ');
+      document.getElementById('cfgArticleKeywords').value = (cfg.sources?.articleKeywords || []).join(', ');
+      document.getElementById('cfgTopicIds').value = (cfg.sources?.topicIds || []).join(', ');
+      document.getElementById('cfgMonitorUids').value = (cfg.sources?.monitorUids || []).join(', ');
+      document.getElementById('cfgBlockKeywords').value = (cfg.blockKeywords || []).join(', ');
+      document.getElementById('cfgRepostTexts').value = (cfg.repostTexts || []).join('\n');
+      document.getElementById('cfgScheduleEnabled').checked = Boolean(cfg.schedule?.enabled);
+      document.getElementById('cfgDailyTime').value = cfg.schedule?.dailyTime || '10:30';
+      document.getElementById('cfgAutoCheckWins').checked = Boolean(cfg.schedule?.autoCheckWins);
+      document.getElementById('cfgWebhookEnabled').checked = Boolean(cfg.webhook?.enabled);
+      document.getElementById('cfgWebhookType').value = cfg.webhook?.type || 'custom';
+      document.getElementById('cfgWebhookUrl').value = cfg.webhook?.url || '';
+    }
+
+    async function saveSettings() {
+      const splitCsv = (id) => document.getElementById(id).value.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+      const payload = {
+        dailyMaxDynamic: Number(document.getElementById('cfgDailyMaxDynamic').value) || 35,
+        dailyMaxReserve: Number(document.getElementById('cfgDailyMaxReserve').value) || 80,
+        minDelayMs: Number(document.getElementById('cfgMinDelayMs').value) || 6000,
+        maxDelayMs: Number(document.getElementById('cfgMaxDelayMs').value) || 14000,
+        followTagName: document.getElementById('cfgFollowTagName').value.trim(),
+        maxLotteryDaysAhead: Number(document.getElementById('cfgMaxLotteryDaysAhead').value) || 45,
+        officialOnly: document.getElementById('cfgOfficialOnly').checked,
+        enableReserve: document.getElementById('cfgEnableReserve').checked,
+        enableLike: document.getElementById('cfgEnableLike').checked,
+        priorityKeywords: splitCsv('cfgPriorityKeywords'),
+        priorityUids: splitCsv('cfgPriorityUids'),
+        blockKeywords: splitCsv('cfgBlockKeywords'),
+        repostTexts: document.getElementById('cfgRepostTexts').value.split('\n').map((s) => s.trim()).filter(Boolean),
+        sources: {
+          articleKeywords: splitCsv('cfgArticleKeywords'),
+          topicIds: splitCsv('cfgTopicIds').map(Number).filter((n) => !Number.isNaN(n)),
+          monitorUids: splitCsv('cfgMonitorUids'),
+          scanFollowingFeed: document.getElementById('cfgScanFollowingFeed').checked
+        },
+        schedule: {
+          enabled: document.getElementById('cfgScheduleEnabled').checked,
+          dailyTime: document.getElementById('cfgDailyTime').value || '10:30',
+          autoCheckWins: document.getElementById('cfgAutoCheckWins').checked
+        },
+        webhook: {
+          enabled: document.getElementById('cfgWebhookEnabled').checked,
+          type: document.getElementById('cfgWebhookType').value,
+          url: document.getElementById('cfgWebhookUrl').value.trim()
+        }
+      };
+      try {
+        await api('/api/config', 'POST', payload);
+        toast('配置已保存！');
+        refreshState();
+      } catch (err) {
+        toast('保存失败: ' + err.message);
+      }
+    }
+
+    async function testWebhook() {
+      await saveSettings();
+      const res = await api('/api/webhook/test', 'POST');
+      toast(res.ok ? '测试通知发送成功！' : '发送失败，请检查 Webhook 地址');
+    }
+
+    async function triggerOneClick() {
+      if (!currentState?.user) {
+        openLoginModal();
+        return toast('请先登录 B站账号');
+      }
+      try {
+        await api('/api/task/oneclick', 'POST', {});
+        toast('已启动一键发现并参与任务！');
+        refreshState();
+      } catch (err) {
+        toast(err.message);
+      }
+    }
+
+    async function triggerScan(manualUrls = []) {
+      try {
+        await api('/api/task/scan', 'POST', { manualUrls });
+        toast('开始全渠道扫描发现抽奖...');
+        refreshState();
+      } catch (err) {
+        toast(err.message);
+      }
+    }
+
+    function importManualUrl() {
+      const val = document.getElementById('manualUrlInput').value.trim();
+      if (!val) return toast('请先粘贴 B站动态链接或动态 ID');
+      triggerScan([val]);
+      document.getElementById('manualUrlInput').value = '';
+    }
+
+    function toggleSelectAll() {
+      const boxes = [...document.querySelectorAll('.pool-check:not(:disabled)')];
+      const allChecked = boxes.every((b) => b.checked);
+      boxes.forEach((b) => { b.checked = !allChecked; });
+    }
+
+    async function participateSelected() {
+      if (!currentState?.user) {
+        openLoginModal();
+        return toast('请先登录 B站账号');
+      }
+      const checked = [...document.querySelectorAll('.pool-check:checked')].map((b) => b.value);
+      try {
+        const res = await api('/api/task/participate', 'POST', { uniqueKeys: checked });
+        toast(`已开始参与 ${res.count} 个抽奖！`);
+        refreshState();
+      } catch (err) {
+        toast(err.message);
+      }
+    }
+
+    async function triggerStop() {
+      await api('/api/task/stop', 'POST');
+      toast('已发送停止信号，当前操作完成后将安全退出');
+    }
+
+    async function triggerCheckWins() {
+      if (!currentState?.user) return openLoginModal();
+      try {
+        toast('正在核验已开奖动态与消息...');
+        const { result } = await api('/api/task/check-wins', 'POST');
+        toast(`检测完成：核验 ${result.checkedCount} 条，新中奖 ${result.newWins.length} 条`);
+        loadHistory();
+        refreshState();
+      } catch (err) {
+        toast(err.message);
+      }
+    }
+
+    async function triggerClean() {
+      if (!currentState?.user) return openLoginModal();
+      if (!confirm('确认清理所有已开奖超过 1 小时且未中奖的转发动态并取关对应 UP 主？')) return;
+      try {
+        toast('正在清理过期动态...');
+        const { result } = await api('/api/task/clean', 'POST', { unfollow: true, deleteRepost: true });
+        toast(`清理完成：删转发 ${result.deletedReposts} 条，取关 ${result.unfollowed} 人`);
+        loadHistory();
+      } catch (err) {
+        toast(err.message);
+      }
+    }
+
+    async function openLoginModal() {
+      document.getElementById('loginModal').classList.add('open');
+      await refreshQr();
+    }
+
+    function closeLoginModal() {
+      document.getElementById('loginModal').classList.remove('open');
+      clearInterval(qrPollTimer);
+    }
+
+    async function refreshQr() {
+      clearInterval(qrPollTimer);
+      document.getElementById('qrBox').innerHTML = '<span style="color:#666;font-size:12px;">生成二维码...</span>';
+      document.getElementById('qrStatus').textContent = '请用手机 B站 App 扫码登录';
+      try {
+        const data = await api('/api/auth/qr/generate', 'POST');
+        currentQrKey = data.qrcodeKey;
+        document.getElementById('qrBox').innerHTML = data.svg;
+        qrPollTimer = setInterval(async () => {
+          try {
+            const p = await api(`/api/auth/qr/poll?key=${encodeURIComponent(currentQrKey)}`);
+            document.getElementById('qrStatus').textContent = p.message;
+            if (p.status === 'confirmed') {
+              clearInterval(qrPollTimer);
+              closeLoginModal();
+              toast(`登录成功！欢迎 ${p.user?.uname || ''}`);
+              refreshState();
+            } else if (p.status === 'expired') {
+              clearInterval(qrPollTimer);
+            }
+          } catch {}
+        }, 2000);
+      } catch (err) {
+        document.getElementById('qrStatus').textContent = '二维码生成失败: ' + err.message;
+      }
+    }
+
+    async function submitManualCookie() {
+      const cookie = document.getElementById('manualCookieInput').value.trim();
+      if (!cookie) return toast('请粘贴 Cookie');
+      try {
+        const res = await api('/api/auth/cookie', 'POST', { cookie });
+        closeLoginModal();
+        toast(`登录成功！欢迎 ${res.user?.uname || ''}`);
+        refreshState();
+      } catch (err) {
+        toast(err.message);
+      }
+    }
+
+    async function logout() {
+      await api('/api/auth/logout', 'POST');
+      toast('已退出登录');
+      refreshState();
+    }
+
+    // 初始化与轮询
+    let wasRunning = false;
+    async function pollLoop() {
+      await refreshState();
+      const running = Boolean(currentState?.task?.running);
+      if (wasRunning && !running) {
+        loadDiscovered();
+        loadHistory();
+        loadLogs();
+      }
+      wasRunning = running;
+    }
+
+    refreshState();
+    loadDiscovered();
+    setInterval(pollLoop, 2500);
+  </script>
+</body>
+</html>
