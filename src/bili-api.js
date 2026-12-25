@@ -28,7 +28,8 @@ const RISK_CODES = new Set([-352, -412, -509, 4126021]);
 export function parseCookieString(cookieStr) {
   const out = {};
   if (!cookieStr) return out;
-  for (const part of cookieStr.split(';')) {
+  const cleaned = String(cookieStr).trim().replace(/^cookie\s*:\s*/i, '');
+  for (const part of cleaned.split(';')) {
     const eq = part.indexOf('=');
     if (eq > 0) {
       const k = part.slice(0, eq).trim();
@@ -44,6 +45,85 @@ export function serializeCookies(cookies) {
     .filter(([, v]) => v !== undefined && v !== null && v !== '')
     .map(([k, v]) => `${k}=${v}`)
     .join('; ');
+}
+
+const QR_LOGIN_COOKIE_KEYS = ['DedeUserID', 'DedeUserID__ckMd5', 'SESSDATA', 'bili_jct'];
+
+function getRawQueryParam(urlString, name) {
+  const queryStart = urlString.indexOf('?');
+  if (queryStart < 0) return null;
+  const hashStart = urlString.indexOf('#', queryStart);
+  const query = urlString.slice(queryStart + 1, hashStart < 0 ? undefined : hashStart);
+  for (const part of query.split('&')) {
+    if (!part) continue;
+    const eq = part.indexOf('=');
+    const rawKey = eq >= 0 ? part.slice(0, eq) : part;
+    let key = rawKey;
+    try {
+      key = decodeURIComponent(rawKey.replace(/\+/g, ' '));
+    } catch {
+      // 保留原始 key
+    }
+    if (key === name) return eq >= 0 ? part.slice(eq + 1) : '';
+  }
+  return null;
+}
+
+// 登录 URL 中的 SESSDATA 等值是 URL 编码过的，必须保留原样写入 Cookie，
+// 不能用 URLSearchParams.get 解码后再保存（会把 %2C 变成逗号，导致登录态失效）。
+// 同时以 Set-Cookie 为准，登录 URL 只作为缺失字段的兜底。
+const FINGERPRINT_COOKIE_KEYS = new Set(['buvid3', 'buvid4', 'b_nut', '_uuid']);
+
+function keepFingerprintCookies(cookies) {
+  const out = {};
+  for (const [k, v] of Object.entries(cookies || {})) {
+    if (FINGERPRINT_COOKIE_KEYS.has(k) && v) out[k] = v;
+  }
+  return out;
+}
+
+function applySetCookiePairs(target, setCookieLines) {
+  let changed = false;
+  for (const line of setCookieLines) {
+    const first = String(line).split(';')[0];
+    const eq = first.indexOf('=');
+    if (eq > 0) {
+      const key = first.slice(0, eq).trim();
+      const value = first.slice(eq + 1).trim();
+      if (key && value && target[key] !== value) {
+        target[key] = value;
+        changed = true;
+      }
+    }
+  }
+  return changed;
+}
+
+export function extractQrLoginCookies({ setCookieLines = [], loginUrl = '', existingCookies = {} } = {}) {
+  const cookies = { ...existingCookies };
+  if (loginUrl) {
+    try {
+      new URL(loginUrl);
+      for (const key of QR_LOGIN_COOKIE_KEYS) {
+        const raw = getRawQueryParam(loginUrl, key);
+        if (raw) cookies[key] = raw;
+      }
+    } catch {
+      // 登录 URL 不合法时仅使用 Set-Cookie
+    }
+  }
+  applySetCookiePairs(cookies, setCookieLines);
+  return cookies;
+}
+
+// 兼容没有 Headers.getSetCookie 的旧版 Node 18；按逗号拆分时避开 Expires 中的日期逗号
+export function getSetCookieLines(res) {
+  if (typeof res?.headers?.getSetCookie === 'function') {
+    return res.headers.getSetCookie();
+  }
+  const raw = res?.headers?.get?.('set-cookie');
+  if (!raw) return [];
+  return raw.split(/,(?=\s*[^;,=\s]+=)/);
 }
 
 export class BiliClient {
@@ -66,26 +146,11 @@ export class BiliClient {
   }
 
   mergeSetCookies(res) {
-    const setCookies = typeof res.headers.getSetCookie === 'function'
-      ? res.headers.getSetCookie()
-      : [];
+    const setCookies = getSetCookieLines(res);
     if (!setCookies.length) return;
     const auth = getAuth();
     const cookies = { ...(auth.cookies || {}) };
-    let changed = false;
-    for (const line of setCookies) {
-      const firstPart = line.split(';')[0];
-      const eq = firstPart.indexOf('=');
-      if (eq > 0) {
-        const k = firstPart.slice(0, eq).trim();
-        const v = firstPart.slice(eq + 1).trim();
-        if (k && v && cookies[k] !== v) {
-          cookies[k] = v;
-          changed = true;
-        }
-      }
-    }
-    if (changed) {
+    if (applySetCookiePairs(cookies, setCookies)) {
       saveAuth({ ...auth, cookies });
     }
   }
@@ -112,16 +177,19 @@ export class BiliClient {
     if (auth.cookies?.buvid3 && auth.cookies?.buvid4) return;
     try {
       const res = await fetch('https://api.bilibili.com/x/frontend/finger/spi', {
-        headers: { 'User-Agent': DEFAULT_UA, 'Referer': 'https://www.bilibili.com/' }
+        headers: { 'User-Agent': DEFAULT_UA, 'Referer': 'https://www.bilibili.com/' },
+        signal: AbortSignal.timeout(10000)
       });
       const json = await res.json();
       if (json.code === 0 && json.data) {
+        // Re-read auth after await so concurrent login/logout isn't clobbered
+        const latest = getAuth();
         const cookies = {
-          ...(auth.cookies || {}),
-          buvid3: json.data.b_3 || auth.cookies?.buvid3 || '',
-          buvid4: json.data.b_4 || auth.cookies?.buvid4 || ''
+          ...(latest.cookies || {}),
+          buvid3: json.data.b_3 || latest.cookies?.buvid3 || '',
+          buvid4: json.data.b_4 || latest.cookies?.buvid4 || ''
         };
-        saveAuth({ ...auth, cookies });
+        saveAuth({ ...latest, cookies });
       }
     } catch {
       // ignore fingerprint init failure
@@ -173,7 +241,7 @@ export class BiliClient {
       }
     }
 
-    if (RISK_CODES.has(json.code) && !options.ignoreRisk) {
+    if (RISK_CODES.has(json.code)) {
       throw new RiskControlError(
         `触发B站风控限制 (code=${json.code}: ${json.message || '请稍后再试'})`,
         json.code,
@@ -191,8 +259,12 @@ export class BiliClient {
       headers: this.buildHeaders(options.headers || {}),
       signal: AbortSignal.timeout(options.timeoutMs || 15000)
     });
+    this.mergeSetCookies(res);
     if (res.status === 412) {
       throw new RiskControlError('触发B站请求频率风控 (HTTP 412)', -412);
+    }
+    if (!res.ok) {
+      throw new Error(`页面请求失败 (HTTP ${res.status})`);
     }
     return res.text();
   }
@@ -218,9 +290,16 @@ export class BiliClient {
   }
 
   async requestWbiJson(baseUrl, params = {}, options = {}) {
-    const { imgKey, subKey } = await this.getWbiKeys();
-    const qs = encWbi(params, imgKey, subKey);
-    return this.requestJson(`${baseUrl}?${qs}`, options);
+    const keys = await this.getWbiKeys();
+    const qs = encWbi(params, keys.imgKey, keys.subKey);
+    const res = await this.requestJson(`${baseUrl}?${qs}`, options);
+    // Retry once with refreshed WBI keys if Bilibili rejects signature
+    if (res && (res.code === -400 || res.code === -403)) {
+      const fresh = await this.getWbiKeys(true);
+      const retryQs = encWbi(params, fresh.imgKey, fresh.subKey);
+      return this.requestJson(`${baseUrl}?${retryQs}`, options);
+    }
+    return res;
   }
 
   // ==================== 认证与账号 ====================
@@ -233,9 +312,13 @@ export class BiliClient {
         headers: {
           'User-Agent': DEFAULT_UA,
           'Referer': 'https://passport.bilibili.com/login'
-        }
+        },
+        signal: AbortSignal.timeout(15000)
       }
     );
+    if (!res.ok) {
+      throw new Error(`生成登录二维码失败: HTTP ${res.status}`);
+    }
     const json = await res.json();
     if (json.code !== 0) {
       throw new Error(`生成登录二维码失败: ${json.message}`);
@@ -252,39 +335,38 @@ export class BiliClient {
       headers: {
         'User-Agent': DEFAULT_UA,
         'Referer': 'https://passport.bilibili.com/login'
-      }
+      },
+      signal: AbortSignal.timeout(10000)
     });
+    if (!res.ok) {
+      throw new Error(`查询扫码状态失败: HTTP ${res.status}`);
+    }
     const json = await res.json();
     const data = json?.data || {};
     if (data.code === 0) {
-      // 从 Set-Cookie 和返回 URL 中提取登录 Cookie
+      // 从 Set-Cookie 和返回 URL 中提取登录 Cookie（仅保留设备指纹，防止切换账号时混入旧 Cookie）
       const auth = getAuth();
-      const cookies = { ...(auth.cookies || {}) };
-      const setCookies = typeof res.headers.getSetCookie === 'function'
-        ? res.headers.getSetCookie()
-        : [];
-      for (const line of setCookies) {
-        const first = line.split(';')[0];
-        const eq = first.indexOf('=');
-        if (eq > 0) {
-          cookies[first.slice(0, eq).trim()] = first.slice(eq + 1).trim();
-        }
+      const baseCookies = keepFingerprintCookies(auth.cookies);
+      const setCookies = getSetCookieLines(res);
+      const mergedCookies = extractQrLoginCookies({
+        setCookieLines: setCookies,
+        loginUrl: data.url || '',
+        existingCookies: baseCookies
+      });
+      saveAuth({ ...auth, cookies: mergedCookies, user: null });
+      let user = null;
+      try {
+        await this.ensureFingerprint();
+        user = await this.getNavInfo();
+      } catch {
+        // 登录 Cookie 已落盘，账号信息拉取失败不应把成功登录误报为失败
       }
-      if (data.url) {
-        try {
-          const parsed = new URL(data.url);
-          for (const key of ['DedeUserID', 'DedeUserID__ckMd5', 'SESSDATA', 'bili_jct']) {
-            const val = parsed.searchParams.get(key);
-            if (val) cookies[key] = val;
-          }
-        } catch {
-          // ignore
-        }
-      }
-      saveAuth({ ...auth, cookies });
-      await this.ensureFingerprint();
-      const user = await this.getNavInfo();
-      return { status: 'confirmed', code: 0, message: '登录成功', user };
+      return {
+        status: 'confirmed',
+        code: 0,
+        message: user ? '登录成功' : '登录成功，账号信息将在刷新后同步',
+        user
+      };
     }
     if (data.code === 86090) {
       return { status: 'scanned', code: 86090, message: '已扫码，请在手机B站点击确认' };
@@ -304,17 +386,39 @@ export class BiliClient {
       throw new Error('Cookie 至少需要包含 SESSDATA 和 bili_jct 字段');
     }
     const auth = getAuth();
-    saveAuth({ ...auth, cookies: { ...(auth.cookies || {}), ...parsed } });
-    await this.ensureFingerprint();
-    return this.getNavInfo();
+    const previousAuth = { cookies: { ...(auth.cookies || {}) }, user: auth.user || null };
+    try {
+      const nextCookies = { ...keepFingerprintCookies(auth.cookies), ...parsed };
+      saveAuth({ ...auth, cookies: nextCookies, user: null });
+      await this.ensureFingerprint();
+      const user = await this.getNavInfo();
+      if (!user) {
+        throw new Error('Cookie 无效或已过期，请重新登录');
+      }
+      return user;
+    } catch (err) {
+      // 校验失败时恢复原登录态，避免把原本可用的 Cookie 覆盖掉
+      saveAuth({ ...auth, cookies: previousAuth.cookies, user: previousAuth.user });
+      throw err;
+    }
   }
 
   async getNavInfo() {
+    const startSess = this.getCookies().SESSDATA || '';
     const json = await this.requestJson('https://api.bilibili.com/x/web-interface/nav', {
       allowAuthError: true
     });
     const d = json?.data;
+    const latest = getAuth();
+    const currentSess = latest.cookies?.SESSDATA || '';
+    // Avoid writing stale user info back if user logged out/switched while request was in flight
+    if (currentSess !== startSess) {
+      return null;
+    }
     if (!d?.isLogin) {
+      if (latest.user) {
+        saveAuth({ ...latest, user: null });
+      }
       return null;
     }
     const user = {
@@ -325,8 +429,7 @@ export class BiliClient {
       coins: d.money ?? 0,
       vipType: d.vipType ?? 0
     };
-    const auth = getAuth();
-    saveAuth({ ...auth, user });
+    saveAuth({ ...latest, user });
     return user;
   }
 
@@ -363,8 +466,7 @@ export class BiliClient {
     if (offset) params.offset = offset;
     const qs = new URLSearchParams(params).toString();
     return this.requestJson(`https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/topic?${qs}`, {
-      headers: { Referer: `https://www.bilibili.com/v/topic/detail/?topic_id=${topicId}` },
-      ignoreRisk: true
+      headers: { Referer: `https://www.bilibili.com/v/topic/detail/?topic_id=${topicId}` }
     });
   }
 
@@ -413,8 +515,7 @@ export class BiliClient {
     return this.requestJson(
       `https://api.vc.bilibili.com/lottery_svr/v1/lottery_svr/lottery_notice?${params.toString()}`,
       {
-        headers: { Referer: `https://t.bilibili.com/${businessId}` },
-        ignoreRisk: true
+        headers: { Referer: `https://t.bilibili.com/${businessId}` }
       }
     );
   }

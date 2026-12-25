@@ -1,8 +1,23 @@
-import { biliClient, RiskControlError } from './bili-api.js';
+import { biliClient, RiskControlError, AuthError } from './bili-api.js';
 import { getConfig, getHistory, saveDiscovered, appendLog } from './store.js';
 
-export function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+export function sleep(ms, shouldStop) {
+  if (typeof shouldStop !== 'function') {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+  return new Promise((resolve) => {
+    let remaining = Math.max(0, ms);
+    const step = () => {
+      if (shouldStop() || remaining <= 0) {
+        resolve();
+        return;
+      }
+      const chunk = Math.min(remaining, 200);
+      remaining -= chunk;
+      setTimeout(step, chunk);
+    };
+    step();
+  });
 }
 
 export function extractDynamicIdsFromText(text) {
@@ -87,24 +102,23 @@ function normalizeDynamicNode(item) {
 function containsBlockedKeyword(text, blockKeywords) {
   if (!text || !blockKeywords?.length) return false;
   const lower = text.toLowerCase();
-  return blockKeywords.some((kw) => kw && lower.includes(kw.toLowerCase()));
+  return blockKeywords.some((kw) => kw && lower.includes(String(kw).toLowerCase()));
 }
 
 export function isPriorityRaffle(upUid, text, config) {
   const uid = String(upUid || '');
-  if (uid && (config.priorityUids || []).includes(uid)) return true;
+  if (uid && (config.priorityUids || []).some((id) => String(id) === uid)) return true;
   if (!text || !config.priorityKeywords?.length) return false;
   const lower = text.toLowerCase();
-  return config.priorityKeywords.some((kw) => kw && lower.includes(kw.toLowerCase()));
+  return config.priorityKeywords.some((kw) => kw && lower.includes(String(kw).toLowerCase()));
 }
 
 function parseLotteryRequirements(noticeData, text) {
   const needFollow = true; // 绝大多数官方互动抽奖要求关注UP主
-  const needRepost = noticeData
-    ? (noticeData.lottery_feed_limit !== 0 || /转发/.test(text) || true)
-    : /转发/.test(text);
+  // 官方互动抽奖默认必须转发；lottery_feed_limit 的接口含义不稳定，不再据此判断
+  const needRepost = noticeData ? true : /转发/.test(text);
   const needComment = /评论|留言|带话题|回复/.test(text) && !/无需评论|不用评论/.test(text);
-  const atNum = Number(noticeData?.at_num || 0);
+  const atNum = Number(noticeData?.lottery_at_num || 0);
   return { needFollow, needRepost, needComment, atNum };
 }
 
@@ -122,16 +136,18 @@ function extractPrizesFromNotice(notice) {
   return prizes;
 }
 
-export async function verifyDynamicCandidate(dynId, prefetchedItem, sourceName, config, history, onProgress) {
+export async function verifyDynamicCandidate(dynId, prefetchedItem, sourceName, config, history, onProgress, shouldStop) {
   const results = [];
   let item = prefetchedItem;
+  const stopped = () => typeof shouldStop === 'function' && shouldStop();
+  if (stopped()) return results;
 
   if (!item) {
     try {
       const detailRes = await biliClient.getDynamicDetail(dynId);
       item = detailRes?.data?.item;
     } catch (err) {
-      if (err instanceof RiskControlError) throw err;
+      if (err instanceof RiskControlError || err instanceof AuthError) throw err;
       return results;
     }
   }
@@ -149,7 +165,8 @@ export async function verifyDynamicCandidate(dynId, prefetchedItem, sourceName, 
   const commentIdStr = String(basic.comment_id_str || '');
   const commentType = Number(basic.comment_type || 17);
 
-  if (config.blockUids?.includes(upUid)) {
+  if (stopped()) return results;
+  if ((config.blockUids || []).some((id) => String(id) === upUid)) {
     return results;
   }
 
@@ -172,7 +189,7 @@ export async function verifyDynamicCandidate(dynId, prefetchedItem, sourceName, 
           prizes: [reserve.prizeText],
           upUid: reserve.upMid || upUid,
           upName: reserve.upName || upName,
-          lotteryTime: 0,
+          lotteryTime: Number(reserve.etime || 0),
           source: sourceName,
           url: `https://t.bilibili.com/${realDynId}`,
           requirements: {
@@ -203,14 +220,16 @@ export async function verifyDynamicCandidate(dynId, prefetchedItem, sourceName, 
   }
 
   let noticeData = null;
+  if (stopped()) return results;
   try {
     const noticeRes = await biliClient.getLotteryNotice(realDynId, 1);
     if (noticeRes?.code === 0 && noticeRes?.data?.lottery_id) {
       noticeData = noticeRes.data;
     }
   } catch (err) {
-    if (err instanceof RiskControlError) throw err;
+    if (err instanceof RiskControlError || err instanceof AuthError) throw err;
   }
+  if (stopped()) return results;
 
   const nowSec = Math.floor(Date.now() / 1000);
   const maxAheadSec = (config.maxLotteryDaysAhead || 45) * 86400;
@@ -295,6 +314,12 @@ export async function discoverAllRaffles(options = {}) {
   const history = getHistory();
   const onProgress = options.onProgress || (() => {});
   const manualUrls = options.manualUrls || [];
+  const shouldStop = typeof options.shouldStop === 'function' ? options.shouldStop : () => false;
+  let stopped = false;
+  const isStopped = () => {
+    if (!stopped && shouldStop()) stopped = true;
+    return stopped;
+  };
 
   const candidateMap = new Map(); // dynId -> { item, source }
   const stats = {
@@ -304,7 +329,8 @@ export async function discoverAllRaffles(options = {}) {
     followingScanned: 0,
     rawCandidates: 0,
     verifiedCount: 0,
-    riskStopped: false
+    riskStopped: false,
+    stopped: false
   };
 
   const addCandidate = (dynId, item, source) => {
@@ -330,9 +356,13 @@ export async function discoverAllRaffles(options = {}) {
     // 0.5 优先扫描重点监控的官方/指定 UP 主空间动态（确保明日方舟/终末地等官方动态最先被核验，不被截断）
     const allMonitorUids = [...new Set([...(config.priorityUids || []), ...(config.sources.monitorUids || [])])];
     for (const uid of allMonitorUids) {
+      if (isStopped()) break;
       onProgress(`正在优先扫描重点监控 UP 主 (${uid}) 动态...`);
       try {
         const res = await biliClient.getSpaceDynamics(uid);
+        if (res?.code && res.code !== 0) {
+          appendLog('warn', `监控UP主 ${uid} 接口返回异常: code=${res.code} ${res.message || ''}`);
+        }
         const items = res?.data?.items || [];
         stats.uidsScanned += 1;
         for (const dyn of items) {
@@ -341,9 +371,9 @@ export async function discoverAllRaffles(options = {}) {
             addCandidate(norm.id_str, norm, `重点UP:${uid}`);
           }
         }
-        await sleep(900);
+        await sleep(900, isStopped);
       } catch (err) {
-        if (err instanceof RiskControlError) throw err;
+        if (err instanceof RiskControlError || err instanceof AuthError) throw err;
         appendLog('warn', `监控UP主 ${uid} 扫描失败: ${err.message}`);
       }
     }
@@ -354,12 +384,17 @@ export async function discoverAllRaffles(options = {}) {
     const fiveDaysAgo = Math.floor(Date.now() / 1000) - 5 * 86400;
 
     for (const kw of articleKeywords) {
+      if (isStopped()) break;
       onProgress(`正在检索抽奖合集专栏: "${kw}"...`);
       try {
         const res = await biliClient.searchArticles(kw, 1);
+        if (res?.code && res.code !== 0) {
+          appendLog('warn', `专栏检索 "${kw}" 接口返回异常: code=${res.code} ${res.message || ''}`);
+        }
         const list = res?.data?.result || [];
         let fetchedForKw = 0;
         for (const art of list) {
+          if (isStopped()) break;
           if (fetchedForKw >= (config.sources.articleMaxPerKeyword || 4)) break;
           if (!art.id || seenCvids.has(art.id)) continue;
           if (art.pub_time && art.pub_time < fiveDaysAgo) continue;
@@ -372,23 +407,27 @@ export async function discoverAllRaffles(options = {}) {
             for (const id of dynIds) {
               addCandidate(id, null, `专栏:${kw}`);
             }
-            await sleep(600);
+            await sleep(600, isStopped);
           } catch (err) {
-            if (err instanceof RiskControlError) throw err;
+            if (err instanceof RiskControlError || err instanceof AuthError) throw err;
           }
         }
-        await sleep(800);
+        await sleep(800, isStopped);
       } catch (err) {
-        if (err instanceof RiskControlError) throw err;
+        if (err instanceof RiskControlError || err instanceof AuthError) throw err;
         appendLog('warn', `专栏检索 "${kw}" 失败: ${err.message}`);
       }
     }
 
     // 2. 抽奖话题广场扫描
     for (const topicId of config.sources.topicIds || []) {
+      if (isStopped()) break;
       onProgress(`正在扫描抽奖话题 #${topicId}...`);
       try {
         const res = await biliClient.getTopicCards(topicId);
+        if (res?.code && res.code !== 0) {
+          appendLog('warn', `话题 #${topicId} 接口返回异常: code=${res.code} ${res.message || ''}`);
+        }
         const items = res?.data?.topic_card_list?.items || res?.data?.items || [];
         stats.topicsScanned += 1;
         for (const entry of items) {
@@ -398,18 +437,21 @@ export async function discoverAllRaffles(options = {}) {
             addCandidate(norm.id_str, norm, `话题:${topicId}`);
           }
         }
-        await sleep(800);
+        await sleep(800, isStopped);
       } catch (err) {
-        if (err instanceof RiskControlError) throw err;
+        if (err instanceof RiskControlError || err instanceof AuthError) throw err;
         appendLog('warn', `话题 #${topicId} 扫描失败: ${err.message}`);
       }
     }
 
     // 3. 当前账号已关注动态流
-    if (config.sources.scanFollowingFeed && biliClient.getCsrf()) {
+    if (!isStopped() && config.sources.scanFollowingFeed && biliClient.getCsrf()) {
       onProgress('正在扫描已关注 UP 主最新动态...');
       try {
         const res = await biliClient.getFollowingDynamics();
+        if (res?.code && res.code !== 0) {
+          appendLog('warn', `关注动态流接口返回异常: code=${res.code} ${res.message || ''}`);
+        }
         const items = res?.data?.items || [];
         stats.followingScanned = items.length;
         for (const dyn of items) {
@@ -419,12 +461,18 @@ export async function discoverAllRaffles(options = {}) {
           }
         }
       } catch (err) {
-        if (err instanceof RiskControlError) throw err;
+        if (err instanceof RiskControlError || err instanceof AuthError) throw err;
         appendLog('warn', `关注动态流扫描失败: ${err.message}`);
       }
     }
 
     stats.rawCandidates = candidateMap.size;
+    if (isStopped()) {
+      stats.stopped = true;
+      appendLog('info', `扫描已停止：已收集 ${candidateMap.size} 条候选，未开始核验，保留原有发现列表`, stats);
+      onProgress('已停止扫描');
+      return { items: [], stats };
+    }
     onProgress(`共收集到 ${candidateMap.size} 条候选动态，开始逐条官方核验...`);
 
     // 5. 逐条官方核验（带温和节流，防触发风控）
@@ -433,18 +481,27 @@ export async function discoverAllRaffles(options = {}) {
     const maxToVerify = options.maxVerify || 120;
 
     for (const [dynId, { item, source }] of candidateMap.entries()) {
+      if (isStopped()) break;
       if (idx >= maxToVerify) break;
       idx += 1;
       if (idx % 10 === 0) {
         onProgress(`核验进度: ${idx}/${Math.min(candidateMap.size, maxToVerify)}...`);
       }
-      const list = await verifyDynamicCandidate(dynId, item, source, config, history, onProgress);
+      const list = await verifyDynamicCandidate(dynId, item, source, config, history, onProgress, isStopped);
       for (const raffle of list) {
         if (!verifiedMap.has(raffle.uniqueKey)) {
           verifiedMap.set(raffle.uniqueKey, raffle);
         }
       }
-      await sleep(350);
+      await sleep(350, isStopped);
+    }
+
+    const wasStopped = isStopped();
+    stats.stopped = wasStopped;
+    if (wasStopped && verifiedMap.size === 0) {
+      appendLog('info', '扫描已停止：尚未核验出有效抽奖，保留原有发现列表', stats);
+      onProgress('已停止扫描');
+      return { items: [], stats };
     }
 
     const items = [...verifiedMap.values()].sort((a, b) => {
@@ -458,15 +515,20 @@ export async function discoverAllRaffles(options = {}) {
       if (rank[a.kind] !== rank[b.kind]) {
         return rank[a.kind] - rank[b.kind];
       }
-      if (a.lotteryTime && b.lotteryTime) {
-        return a.lotteryTime - b.lotteryTime;
-      }
-      return 0;
+      const ta = a.lotteryTime > 0 ? a.lotteryTime : Infinity;
+      const tb = b.lotteryTime > 0 ? b.lotteryTime : Infinity;
+      return ta - tb;
     });
 
     stats.verifiedCount = items.length;
     saveDiscovered(items);
-    appendLog('info', `发现完成：扫描 ${stats.rawCandidates} 条候选，核验有效抽奖 ${items.length} 个`, stats);
+    appendLog(
+      'info',
+      wasStopped
+        ? `扫描已停止：已保存部分结果，扫描 ${stats.rawCandidates} 条候选，核验有效抽奖 ${items.length} 个`
+        : `发现完成：扫描 ${stats.rawCandidates} 条候选，核验有效抽奖 ${items.length} 个`,
+      stats
+    );
     return { items, stats };
   } catch (err) {
     if (err instanceof RiskControlError) {

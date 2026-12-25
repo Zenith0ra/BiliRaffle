@@ -2,8 +2,15 @@ import QRCode from 'qrcode';
 import { biliClient } from './bili-api.js';
 import { discoverAllRaffles, sleep } from './discovery.js';
 import { participateBatch, checkWinnings, cleanExpired } from './runner.js';
+import { sendWebhook } from './notify.js';
+import { getConfig } from './store.js';
 
 const cmd = process.argv[2] || 'help';
+let cliStopRequested = false;
+process.on('SIGINT', () => {
+  cliStopRequested = true;
+  console.log('\n⏹️ 正在安全停止当前操作并保存进度...');
+});
 
 async function cmdLogin() {
   console.log('正在生成 B站 登录二维码...');
@@ -16,7 +23,7 @@ async function cmdLogin() {
     await sleep(2000);
     const res = await biliClient.pollQrCode(qr.qrcodeKey);
     if (res.status === 'confirmed') {
-      console.log(`✅ 登录成功！欢迎 ${res.user?.uname} (UID: ${res.user?.mid})`);
+      console.log(`\n✅ 登录成功！欢迎 ${res.user?.uname} (UID: ${res.user?.mid})`);
       return;
     }
     if (res.status === 'scanned') {
@@ -28,6 +35,7 @@ async function cmdLogin() {
     }
   }
   console.log('\n⏱️ 等待超时');
+  process.exitCode = 1;
 }
 
 async function cmdScan() {
@@ -57,14 +65,28 @@ async function cmdRun() {
   const pending = items.filter((i) => !i.alreadyParticipated);
   console.log(`\n🚀 发现 ${pending.length} 个未参与抽奖，开始自动参与...`);
   const summary = await participateBatch(pending, {
-    onProgress: (msg) => console.log(`  [参与] ${msg}`)
+    onProgress: (msg) => console.log(`  [参与] ${msg}`),
+    shouldStop: () => cliStopRequested
   });
   console.log('\n📊 本次执行结果:', summary);
+  const config = getConfig();
+  if (config.schedule?.autoCheckWins && !cliStopRequested) {
+    console.log('\n🎁 自动检测中奖通知...');
+    await checkWinnings({
+      onProgress: (msg) => console.log(`  [检测] ${msg}`),
+      shouldStop: () => cliStopRequested
+    });
+  }
+  await sendWebhook(
+    'BiliRaffle CLI 执行报告',
+    `扫描有效抽奖: ${items.length}\n本次成功参与: ${summary.succeeded}\n跳过: ${summary.skipped}\n失败: ${summary.failed}`
+  );
 }
 
 async function cmdCheck() {
   const res = await checkWinnings({
-    onProgress: (msg) => console.log(`  [检测] ${msg}`)
+    onProgress: (msg) => console.log(`  [检测] ${msg}`),
+    shouldStop: () => cliStopRequested
   });
   console.log(`\n🎁 检测完成：核验 ${res.checkedCount} 条已开奖动态，新中奖 ${res.newWins.length} 条`);
   if (res.newWins.length) {
@@ -82,7 +104,8 @@ async function cmdCheck() {
 
 async function cmdClean() {
   const res = await cleanExpired({
-    onProgress: (msg) => console.log(`  [清理] ${msg}`)
+    onProgress: (msg) => console.log(`  [清理] ${msg}`),
+    shouldStop: () => cliStopRequested
   });
   console.log('\n🧹 清理结果:', res);
 }
@@ -113,7 +136,7 @@ BiliRaffle 命令行工具用法:
   npm run scan    仅扫描并核验当前可参与的抽奖
   npm run once    一键扫描并参与所有符合条件的抽奖
   npm run check   检查已开奖动态及消息中的中奖记录
-  npm run clean   清理已开奖的过期转发动态并取消关注
+  npm run clean   清理已开奖的过期转发动态（仅取关工具新关注的 UP 主）
 `);
     }
   } catch (err) {

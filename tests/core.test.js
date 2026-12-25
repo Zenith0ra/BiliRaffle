@@ -1,10 +1,34 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
-import { getMixinKey, extractWbiKey, encWbi } from '../src/wbi.js';
-import { parseCookieString, serializeCookies } from '../src/bili-api.js';
-import { extractDynamicIdsFromText, isPriorityRaffle } from '../src/discovery.js';
-import { DEFAULT_CONFIG } from '../src/store.js';
-import { createServer } from '../src/server.js';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bili-raffle-core-'));
+process.env.BILIRAFFLE_DATA_DIR = tempDir;
+
+const { getMixinKey, extractWbiKey, encWbi } = await import('../src/wbi.js');
+const { parseCookieString, serializeCookies } = await import('../src/bili-api.js');
+const { extractDynamicIdsFromText, isPriorityRaffle } = await import('../src/discovery.js');
+const { DEFAULT_CONFIG, getHistory } = await import('../src/store.js');
+const { createServer } = await import('../src/server.js');
+
+after(() => {
+  fs.rmSync(tempDir, { recursive: true, force: true });
+});
+
+test('corrupt JSON is moved aside once instead of looping copies', () => {
+  const historyPath = path.join(tempDir, 'history.json');
+  fs.writeFileSync(historyPath, '{not valid json', 'utf-8');
+  const first = getHistory();
+  assert.deepEqual(first.wins, []);
+  const backupsAfterFirst = fs.readdirSync(tempDir).filter((f) => f.startsWith('history.json.corrupt-'));
+  assert.equal(backupsAfterFirst.length, 1);
+  // Second read must NOT generate another backup file
+  getHistory();
+  const backupsAfterSecond = fs.readdirSync(tempDir).filter((f) => f.startsWith('history.json.corrupt-'));
+  assert.equal(backupsAfterSecond.length, 1);
+});
 
 test('isPriorityRaffle prioritizes Arknights and Endfield official UIDs and keywords', () => {
   assert.equal(isPriorityRaffle('161775300', '普通动态', DEFAULT_CONFIG), true);

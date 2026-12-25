@@ -8,12 +8,10 @@
     :root {
       --bg: #0f1117;
       --panel: #171a23;
-      --panel-hover: #1e222f;
       --border: #262b3a;
       --text: #e6eaf2;
       --muted: #8b94a8;
       --pink: #fb7299;
-      --pink-hover: #ff85a8;
       --cyan: #23ade5;
       --green: #22c55e;
       --amber: #f59e0b;
@@ -557,7 +555,13 @@
         opts.body = JSON.stringify(body);
       }
       const res = await fetch(url, opts);
-      const data = await res.json();
+      const text = await res.text();
+      let data;
+      try {
+        data = text ? JSON.parse(text) : {};
+      } catch {
+        throw new Error(`请求失败 (HTTP ${res.status})`);
+      }
       if (!res.ok || data.ok === false) {
         throw new Error(data.error || '请求失败');
       }
@@ -571,11 +575,22 @@
     }
 
     function escapeHtml(str) {
-      return String(str || '')
+      return String(str ?? '')
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;');
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function safeUrl(url) {
+      if (!url) return '#';
+      try {
+        const parsed = new URL(url);
+        return ['http:', 'https:'].includes(parsed.protocol) ? parsed.href : '#';
+      } catch {
+        return '#';
+      }
     }
 
     function switchTab(name) {
@@ -593,10 +608,10 @@
         const accBox = document.getElementById('accountBox');
         if (data.user) {
           accBox.innerHTML = `
-            <img class="avatar" src="${escapeHtml(data.user.face)}" referrerpolicy="no-referrer" alt="" />
+            <img class="avatar" src="${escapeHtml(safeUrl(data.user.face))}" referrerpolicy="no-referrer" alt="" />
             <div>
-              <div style="font-weight:600;font-size:14px;">${escapeHtml(data.user.uname)} <span class="badge badge-official">Lv.${data.user.level}</span></div>
-              <div style="font-size:12px;color:var(--muted);">UID: ${escapeHtml(data.user.mid)} · 硬币: ${data.user.coins}</div>
+              <div style="font-weight:600;font-size:14px;">${escapeHtml(data.user.uname)} <span class="badge badge-official">Lv.${escapeHtml(data.user.level)}</span></div>
+              <div style="font-size:12px;color:var(--muted);">UID: ${escapeHtml(data.user.mid)} · 硬币: ${escapeHtml(data.user.coins)}</div>
             </div>
             <button class="btn btn-ghost" onclick="logout()">退出</button>
           `;
@@ -619,6 +634,7 @@
         document.getElementById('btnScan').disabled = busy;
         document.getElementById('btnCheckWins').disabled = busy;
         document.getElementById('btnClean').disabled = busy;
+        document.querySelectorAll('button[onclick="participateSelected()"], button[onclick="importManualUrl()"]').forEach((b) => { b.disabled = busy; });
         document.getElementById('btnStop').style.display = busy ? 'inline-flex' : 'none';
 
         if (!configLoaded) {
@@ -664,9 +680,9 @@
               <div class="raffle-title">${escapeHtml(item.title)}</div>
               ${prizes ? `<div class="raffle-prizes">🎁 ${prizes}</div>` : ''}
               <div class="raffle-meta" style="margin-top:4px;">
-                <a href="${escapeHtml(item.url)}" target="_blank" rel="noreferrer">查看原动态 ↗</a>
+                <a href="${escapeHtml(safeUrl(item.url))}" target="_blank" rel="noreferrer">查看原动态 ↗</a>
                 ${item.requirements?.needComment ? '<span>需评论</span>' : ''}
-                ${item.requirements?.atNum > 0 ? `<span style="color:var(--amber);">提示: 要求@${item.requirements.atNum}人</span>` : ''}
+                ${item.requirements?.atNum > 0 ? `<span style="color:var(--amber);">提示: 要求@${escapeHtml(item.requirements.atNum)}人（自动参与会跳过）</span>` : ''}
               </div>
             </div>
           </div>
@@ -686,7 +702,7 @@
               <span style="font-weight:600;margin-left:6px;">${escapeHtml(w.title)}</span>
               <div class="raffle-meta" style="margin-top:4px;">
                 <span>UP: ${escapeHtml(w.upName)}</span>
-                <a href="${escapeHtml(w.url)}" target="_blank">查看详情 ↗</a>
+                <a href="${escapeHtml(safeUrl(w.url))}" target="_blank" rel="noreferrer">查看详情 ↗</a>
               </div>
             </div>
           </div>
@@ -712,7 +728,7 @@
             </div>
             <div class="raffle-title">${escapeHtml(it.title)}</div>
             <div class="raffle-meta">
-              <a href="${escapeHtml(it.url)}" target="_blank">原动态 ↗</a>
+              <a href="${escapeHtml(safeUrl(it.url))}" target="_blank" rel="noreferrer">原动态 ↗</a>
               ${it.lotteryTime ? `<span>开奖时间: ${fmtTime(it.lotteryTime)}</span>` : ''}
             </div>
           </div>
@@ -723,11 +739,15 @@
     async function loadLogs() {
       const data = await api('/api/logs');
       const box = document.getElementById('logBox');
-      box.innerHTML = (data.logs || []).map((l) => `
-        <div class="log-line log-${escapeHtml(l.level)}">
-          [${new Date(l.time).toLocaleTimeString()}] [${l.level.toUpperCase()}] ${escapeHtml(l.message)}
+      box.innerHTML = (data.logs || []).map((l) => {
+        const level = l?.level || 'info';
+        const time = l?.time ? new Date(l.time).toLocaleTimeString() : '--:--:--';
+        return `
+        <div class="log-line log-${escapeHtml(level)}">
+          [${time}] [${escapeHtml(level.toUpperCase())}] ${escapeHtml(l?.message)}
         </div>
-      `).join('') || '<div style="color:var(--muted);">暂无日志</div>';
+      `;
+      }).join('') || '<div style="color:var(--muted);">暂无日志</div>';
     }
 
     function fillConfigForm(cfg) {
@@ -758,13 +778,18 @@
 
     async function saveSettings() {
       const splitCsv = (id) => document.getElementById(id).value.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+      const numOr = (id, fallback) => {
+        const raw = document.getElementById(id).value.trim();
+        const n = Number(raw);
+        return raw !== '' && Number.isFinite(n) ? n : fallback;
+      };
       const payload = {
-        dailyMaxDynamic: Number(document.getElementById('cfgDailyMaxDynamic').value) || 35,
-        dailyMaxReserve: Number(document.getElementById('cfgDailyMaxReserve').value) || 80,
-        minDelayMs: Number(document.getElementById('cfgMinDelayMs').value) || 6000,
-        maxDelayMs: Number(document.getElementById('cfgMaxDelayMs').value) || 14000,
+        dailyMaxDynamic: numOr('cfgDailyMaxDynamic', 35),
+        dailyMaxReserve: numOr('cfgDailyMaxReserve', 80),
+        minDelayMs: numOr('cfgMinDelayMs', 6000),
+        maxDelayMs: numOr('cfgMaxDelayMs', 14000),
         followTagName: document.getElementById('cfgFollowTagName').value.trim(),
-        maxLotteryDaysAhead: Number(document.getElementById('cfgMaxLotteryDaysAhead').value) || 45,
+        maxLotteryDaysAhead: numOr('cfgMaxLotteryDaysAhead', 45),
         officialOnly: document.getElementById('cfgOfficialOnly').checked,
         enableReserve: document.getElementById('cfgEnableReserve').checked,
         enableLike: document.getElementById('cfgEnableLike').checked,
@@ -790,18 +815,25 @@
         }
       };
       try {
-        await api('/api/config', 'POST', payload);
+        const res = await api('/api/config', 'POST', payload);
+        if (res?.config) fillConfigForm(res.config);
         toast('配置已保存！');
         refreshState();
+        return true;
       } catch (err) {
         toast('保存失败: ' + err.message);
+        return false;
       }
     }
 
     async function testWebhook() {
-      await saveSettings();
-      const res = await api('/api/webhook/test', 'POST');
-      toast(res.ok ? '测试通知发送成功！' : '发送失败，请检查 Webhook 地址');
+      if (!(await saveSettings())) return;
+      try {
+        const res = await api('/api/webhook/test', 'POST');
+        toast(res.ok ? '测试通知发送成功！' : '发送失败，请检查 Webhook 地址');
+      } catch (err) {
+        toast('测试通知失败: ' + err.message);
+      }
     }
 
     async function triggerOneClick() {
@@ -831,6 +863,9 @@
     function importManualUrl() {
       const val = document.getElementById('manualUrlInput').value.trim();
       if (!val) return toast('请先粘贴 B站动态链接或动态 ID');
+      if (!/(?:t\.bilibili\.com\/|opus\/|dynamic\/|^\d{15,20}$)/i.test(val)) {
+        return toast('未识别到有效的 B站动态链接或动态 ID');
+      }
       triggerScan([val]);
       document.getElementById('manualUrlInput').value = '';
     }
@@ -847,8 +882,9 @@
         return toast('请先登录 B站账号');
       }
       const checked = [...document.querySelectorAll('.pool-check:checked')].map((b) => b.value);
+      if (!checked.length && !confirm('未勾选任何抽奖，将参与全部未参与的抽奖，是否继续？')) return;
       try {
-        const res = await api('/api/task/participate', 'POST', { uniqueKeys: checked });
+        const res = await api('/api/task/participate', 'POST', checked.length ? { uniqueKeys: checked } : {});
         toast(`已开始参与 ${res.count} 个抽奖！`);
         refreshState();
       } catch (err) {
@@ -857,8 +893,12 @@
     }
 
     async function triggerStop() {
-      await api('/api/task/stop', 'POST');
-      toast('已发送停止信号，当前操作完成后将安全退出');
+      try {
+        await api('/api/task/stop', 'POST');
+        toast('已发送停止信号，任务会尽快安全停止');
+      } catch (err) {
+        toast(err.message);
+      }
     }
 
     async function triggerCheckWins() {
@@ -866,8 +906,11 @@
       try {
         toast('正在核验已开奖动态与消息...');
         const { result } = await api('/api/task/check-wins', 'POST');
-        toast(`检测完成：核验 ${result.checkedCount} 条，新中奖 ${result.newWins.length} 条`);
+        const suspiciousCount = result.unreadSummary?.suspiciousMessages?.length || 0;
+        const extra = suspiciousCount ? `，另有 ${suspiciousCount} 条疑似中奖私信/@提醒（详见日志）` : '';
+        toast(`检测完成：核验 ${result.checkedCount} 条，新中奖 ${result.newWins.length} 条${extra}`);
         loadHistory();
+        loadLogs();
         refreshState();
       } catch (err) {
         toast(err.message);
@@ -876,12 +919,13 @@
 
     async function triggerClean() {
       if (!currentState?.user) return openLoginModal();
-      if (!confirm('确认清理所有已开奖超过 1 小时且未中奖的转发动态并取关对应 UP 主？')) return;
+      if (!confirm('确认清理所有已开奖超过 1 小时且未中奖的转发动态，并取关由本工具新关注的 UP 主？（历史旧记录无法确认关注来源，不会自动取关）')) return;
       try {
         toast('正在清理过期动态...');
         const { result } = await api('/api/task/clean', 'POST', { unfollow: true, deleteRepost: true });
         toast(`清理完成：删转发 ${result.deletedReposts} 条，取关 ${result.unfollowed} 人`);
         loadHistory();
+        refreshState();
       } catch (err) {
         toast(err.message);
       }
@@ -892,43 +936,64 @@
       await refreshQr();
     }
 
+    let qrSessionId = 0;
     function closeLoginModal() {
+      qrSessionId += 1;
       document.getElementById('loginModal').classList.remove('open');
       clearInterval(qrPollTimer);
+      qrPollTimer = null;
+      const cookieInput = document.getElementById('manualCookieInput');
+      if (cookieInput) cookieInput.value = '';
     }
 
     async function refreshQr() {
+      const mySession = ++qrSessionId;
       clearInterval(qrPollTimer);
+      qrPollTimer = null;
       document.getElementById('qrBox').innerHTML = '<span style="color:#666;font-size:12px;">生成二维码...</span>';
       document.getElementById('qrStatus').textContent = '请用手机 B站 App 扫码登录';
       try {
         const data = await api('/api/auth/qr/generate', 'POST');
+        if (mySession !== qrSessionId) return;
         currentQrKey = data.qrcodeKey;
         document.getElementById('qrBox').innerHTML = data.svg;
+        let qrInFlight = false;
         qrPollTimer = setInterval(async () => {
+          if (mySession !== qrSessionId || qrInFlight) return;
+          qrInFlight = true;
           try {
             const p = await api(`/api/auth/qr/poll?key=${encodeURIComponent(currentQrKey)}`);
+            if (mySession !== qrSessionId) return;
             document.getElementById('qrStatus').textContent = p.message;
             if (p.status === 'confirmed') {
               clearInterval(qrPollTimer);
+              qrPollTimer = null;
               closeLoginModal();
               toast(`登录成功！欢迎 ${p.user?.uname || ''}`);
               refreshState();
             } else if (p.status === 'expired') {
               clearInterval(qrPollTimer);
+              qrPollTimer = null;
             }
-          } catch {}
+          } catch {
+            // ignore transient poll error
+          } finally {
+            qrInFlight = false;
+          }
         }, 2000);
       } catch (err) {
+        if (mySession !== qrSessionId) return;
         document.getElementById('qrStatus').textContent = '二维码生成失败: ' + err.message;
       }
     }
 
     async function submitManualCookie() {
-      const cookie = document.getElementById('manualCookieInput').value.trim();
+      const input = document.getElementById('manualCookieInput');
+      const cookie = input.value.trim();
       if (!cookie) return toast('请粘贴 Cookie');
       try {
         const res = await api('/api/auth/cookie', 'POST', { cookie });
+        input.value = '';
         closeLoginModal();
         toast(`登录成功！欢迎 ${res.user?.uname || ''}`);
         refreshState();
@@ -938,22 +1003,33 @@
     }
 
     async function logout() {
-      await api('/api/auth/logout', 'POST');
-      toast('已退出登录');
-      refreshState();
+      try {
+        await api('/api/auth/logout', 'POST');
+        toast('已退出登录');
+        refreshState();
+      } catch (err) {
+        toast(err.message);
+      }
     }
 
     // 初始化与轮询
     let wasRunning = false;
+    let pollInFlight = false;
     async function pollLoop() {
-      await refreshState();
-      const running = Boolean(currentState?.task?.running);
-      if (wasRunning && !running) {
-        loadDiscovered();
-        loadHistory();
-        loadLogs();
+      if (pollInFlight) return;
+      pollInFlight = true;
+      try {
+        await refreshState();
+        const running = Boolean(currentState?.task?.running);
+        if (wasRunning && !running) {
+          loadDiscovered().catch(() => {});
+          loadHistory().catch(() => {});
+          loadLogs().catch(() => {});
+        }
+        wasRunning = running;
+      } finally {
+        pollInFlight = false;
       }
-      wasRunning = running;
     }
 
     refreshState();

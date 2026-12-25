@@ -4,6 +4,9 @@
   "description": "B站动态与预约自动抽奖工具 — 一键发现、官方核验、拟人参与、中奖检测与过期清理",
   "type": "module",
   "main": "src/server.js",
+  "engines": {
+    "node": ">=18"
+  },
   "scripts": {
     "start": "node src/server.js",
     "cli": "node src/cli.js",

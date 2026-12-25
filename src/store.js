@@ -4,7 +4,18 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const ROOT_DIR = path.resolve(__dirname, '..');
-export const DATA_DIR = path.join(ROOT_DIR, 'data');
+export const DATA_DIR = process.env.BILIRAFFLE_DATA_DIR
+  ? path.resolve(process.env.BILIRAFFLE_DATA_DIR)
+  : path.join(ROOT_DIR, 'data');
+
+export const DEFAULT_OFFICIAL_UIDS = [
+  '161775300',        // 明日方舟（官方账号）
+  '1265652806',       // 明日方舟终末地（官方账号）
+  '3546978883472274', // 明日方舟终末地山团团（终末地官方衍生品组）
+  '3546864272017883', // 朝陇山播报站（明日方舟官方周边组）
+  '598504181',        // 鹰角网络（官方账号）
+  '630840991'         // 森空岛（官方社区账号）
+];
 
 export const DEFAULT_CONFIG = {
   // 每日参与上限（防风控核心参数）
@@ -31,14 +42,7 @@ export const DEFAULT_CONFIG = {
   // 屏蔽的 UP 主 UID 列表
   blockUids: [],
   // 重点优先关注的官方/相关 UID（默认内置明日方舟 & 明日方舟：终末地官方矩阵，永远优先扫描、优先参与、清理时不取关）
-  priorityUids: [
-    '161775300',        // 明日方舟（官方账号）
-    '1265652806',       // 明日方舟终末地（官方账号）
-    '3546978883472274', // 明日方舟终末地山团团（终末地官方衍生品组）
-    '3546864272017883', // 朝陇山播报站（明日方舟官方周边组）
-    '598504181',        // 鹰角网络（官方账号）
-    '630840991'         // 森空岛（官方社区账号）
-  ],
+  priorityUids: [...DEFAULT_OFFICIAL_UIDS],
   // 重点优先关键词（标题、正文、奖品或UP主名命中即置顶优先参与）
   priorityKeywords: [
     '明日方舟', '终末地', '鹰角', '朝陇山', '山团团',
@@ -63,14 +67,7 @@ export const DEFAULT_CONFIG = {
       131687   // 福利抽奖
     ],
     // 3. 监控的官方/抽奖播报UP主 UID 列表（默认监控明日方舟 & 终末地官方全矩阵，用户可自由增删）
-    monitorUids: [
-      '161775300',        // 明日方舟
-      '1265652806',       // 明日方舟终末地
-      '3546978883472274', // 明日方舟终末地山团团
-      '3546864272017883', // 朝陇山播报站
-      '598504181',        // 鹰角网络
-      '630840991'         // 森空岛
-    ],
+    monitorUids: [...DEFAULT_OFFICIAL_UIDS],
     // 4. 是否扫描当前账号“已关注”动态流
     scanFollowingFeed: true
   },
@@ -126,9 +123,138 @@ export const DEFAULT_CONFIG = {
   }
 };
 
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function clampInt(value, fallback, min, max) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(max, Math.max(min, Math.trunc(num)));
+}
+
+function toStringArray(value, fallback, { maxItems = 200, allowEmpty = true } = {}) {
+  if (!Array.isArray(value)) return structuredClone(fallback);
+  const result = [];
+  const seen = new Set();
+  for (const entry of value) {
+    if (typeof entry !== 'string' && typeof entry !== 'number') continue;
+    const text = String(entry).trim();
+    if (!text || seen.has(text)) continue;
+    seen.add(text);
+    result.push(text);
+    if (result.length >= maxItems) break;
+  }
+  if (result.length === 0 && !allowEmpty) return structuredClone(fallback);
+  return result;
+}
+
+function toPositiveIntArray(value, fallback, maxItems = 50) {
+  if (!Array.isArray(value)) return structuredClone(fallback);
+  const result = [];
+  const seen = new Set();
+  for (const entry of value) {
+    const num = Number(entry);
+    if (!Number.isInteger(num) || num <= 0 || seen.has(num)) continue;
+    seen.add(num);
+    result.push(num);
+    if (result.length >= maxItems) break;
+  }
+  return result;
+}
+
+function toUidArray(value, fallback, maxItems = 500) {
+  return toStringArray(value, fallback, { maxItems }).filter((s) => /^\d+$/.test(s));
+}
+
+function sanitizeWebhookUrl(raw) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim().slice(0, 2048);
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? trimmed : '';
+  } catch {
+    return '';
+  }
+}
+
+export function sanitizeConfig(config) {
+  const base = DEFAULT_CONFIG;
+  const source = isPlainObject(config) ? config : {};
+  const sources = isPlainObject(source.sources) ? source.sources : {};
+  const schedule = isPlainObject(source.schedule) ? source.schedule : {};
+  const webhook = isPlainObject(source.webhook) ? source.webhook : {};
+  const minDelayMs = clampInt(source.minDelayMs, base.minDelayMs, 500, 600000);
+  const maxDelayMs = Math.max(minDelayMs, clampInt(source.maxDelayMs, base.maxDelayMs, 500, 600000));
+  const dailyTime = typeof schedule.dailyTime === 'string'
+    && /^([01]\d|2[0-3]):[0-5]\d$/.test(schedule.dailyTime)
+    ? schedule.dailyTime
+    : base.schedule.dailyTime;
+  const followTagName = typeof source.followTagName === 'string'
+    ? source.followTagName.trim().slice(0, 30)
+    : base.followTagName;
+  const webhookTypes = new Set(['serverchan', 'wecom', 'dingtalk', 'feishu', 'bark', 'custom']);
+
+  return {
+    dailyMaxDynamic: clampInt(source.dailyMaxDynamic, base.dailyMaxDynamic, 0, 10000),
+    dailyMaxReserve: clampInt(source.dailyMaxReserve, base.dailyMaxReserve, 0, 10000),
+    minDelayMs,
+    maxDelayMs,
+    officialOnly: source.officialOnly === undefined ? base.officialOnly : Boolean(source.officialOnly),
+    enableReserve: source.enableReserve === undefined ? base.enableReserve : Boolean(source.enableReserve),
+    enableLike: source.enableLike === undefined ? base.enableLike : Boolean(source.enableLike),
+    followTagName,
+    maxLotteryDaysAhead: clampInt(source.maxLotteryDaysAhead, base.maxLotteryDaysAhead, 1, 3650),
+    blockKeywords: toStringArray(source.blockKeywords, base.blockKeywords, { maxItems: 500 }),
+    blockUids: toUidArray(source.blockUids, base.blockUids, 1000),
+    priorityUids: toUidArray(source.priorityUids, base.priorityUids, 500),
+    priorityKeywords: toStringArray(source.priorityKeywords, base.priorityKeywords, { maxItems: 500 }),
+    sources: {
+      articleKeywords: toStringArray(sources.articleKeywords, base.sources.articleKeywords, { maxItems: 100 }),
+      articleMaxPerKeyword: clampInt(sources.articleMaxPerKeyword, base.sources.articleMaxPerKeyword, 1, 20),
+      topicIds: toPositiveIntArray(sources.topicIds, base.sources.topicIds, 50),
+      monitorUids: toUidArray(sources.monitorUids, base.sources.monitorUids, 1000),
+      scanFollowingFeed: sources.scanFollowingFeed === undefined
+        ? base.sources.scanFollowingFeed
+        : Boolean(sources.scanFollowingFeed)
+    },
+    repostTexts: toStringArray(source.repostTexts, base.repostTexts, { maxItems: 200, allowEmpty: false }),
+    commentTexts: toStringArray(source.commentTexts, base.commentTexts, { maxItems: 200, allowEmpty: false }),
+    schedule: {
+      enabled: schedule.enabled === undefined ? base.schedule.enabled : Boolean(schedule.enabled),
+      dailyTime,
+      autoCheckWins: schedule.autoCheckWins === undefined
+        ? base.schedule.autoCheckWins
+        : Boolean(schedule.autoCheckWins)
+    },
+    webhook: {
+      enabled: webhook.enabled === undefined ? base.webhook.enabled : Boolean(webhook.enabled),
+      type: webhookTypes.has(webhook.type) ? webhook.type : base.webhook.type,
+      url: sanitizeWebhookUrl(webhook.url)
+    }
+  };
+}
+
 function ensureDataDir() {
   if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+}
+
+function backupCorruptFile(filePath) {
+  try {
+    const backupPath = `${filePath}.corrupt-${Date.now()}`;
+    try {
+      // Rename moves the corrupt file aside ONCE so repeated polls don't flood disk
+      fs.renameSync(filePath, backupPath);
+    } catch {
+      fs.copyFileSync(filePath, backupPath);
+      fs.unlinkSync(filePath);
+    }
+    return backupPath;
+  } catch {
+    return null;
   }
 }
 
@@ -139,7 +265,9 @@ function readJson(filename, fallback) {
   try {
     const raw = fs.readFileSync(filePath, 'utf-8');
     return JSON.parse(raw);
-  } catch {
+  } catch (err) {
+    const backupPath = backupCorruptFile(filePath);
+    console.error(`[store] 读取 ${filename} 失败，已回退默认值${backupPath ? `（损坏文件备份至 ${path.basename(backupPath)}）` : ''}: ${err.message}`);
     return structuredClone(fallback);
   }
 }
@@ -147,41 +275,74 @@ function readJson(filename, fallback) {
 function writeJson(filename, data) {
   ensureDataDir();
   const filePath = path.join(DATA_DIR, filename);
-  const tmpPath = `${filePath}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf-8');
-  fs.renameSync(tmpPath, filePath);
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+  try {
+    fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf-8');
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try {
+        fs.renameSync(tmpPath, filePath);
+        return;
+      } catch (err) {
+        if ((err?.code === 'EPERM' || err?.code === 'EBUSY') && attempt < 4) {
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25 * (attempt + 1));
+          continue;
+        }
+        throw err;
+      }
+    }
+  } catch (err) {
+    try {
+      fs.rmSync(tmpPath, { force: true });
+    } catch {
+      // 清理临时文件失败不掩盖原始错误
+    }
+    throw err;
+  }
 }
 
 export function getConfig() {
   const saved = readJson('config.json', {});
-  return {
-    ...DEFAULT_CONFIG,
-    ...saved,
-    sources: { ...DEFAULT_CONFIG.sources, ...(saved.sources || {}) },
-    schedule: { ...DEFAULT_CONFIG.schedule, ...(saved.schedule || {}) },
-    webhook: { ...DEFAULT_CONFIG.webhook, ...(saved.webhook || {}) }
-  };
+  const savedObject = isPlainObject(saved) ? saved : {};
+  return sanitizeConfig({
+    ...savedObject,
+    sources: { ...(isPlainObject(savedObject.sources) ? savedObject.sources : {}) },
+    schedule: { ...(isPlainObject(savedObject.schedule) ? savedObject.schedule : {}) },
+    webhook: { ...(isPlainObject(savedObject.webhook) ? savedObject.webhook : {}) }
+  });
 }
 
 export function saveConfig(partial) {
   const current = getConfig();
+  const patch = isPlainObject(partial) ? partial : {};
+  const patchSources = isPlainObject(patch.sources) ? patch.sources : {};
+  const patchSchedule = isPlainObject(patch.schedule) ? patch.schedule : {};
+  const patchWebhook = isPlainObject(patch.webhook) ? patch.webhook : {};
   const merged = {
     ...current,
-    ...partial,
-    sources: { ...current.sources, ...(partial.sources || {}) },
-    schedule: { ...current.schedule, ...(partial.schedule || {}) },
-    webhook: { ...current.webhook, ...(partial.webhook || {}) }
+    ...patch,
+    sources: { ...current.sources, ...patchSources },
+    schedule: { ...current.schedule, ...patchSchedule },
+    webhook: { ...current.webhook, ...patchWebhook }
   };
-  writeJson('config.json', merged);
-  return merged;
+  const sanitized = sanitizeConfig(merged);
+  writeJson('config.json', sanitized);
+  return sanitized;
 }
 
 export function getAuth() {
-  return readJson('auth.json', {
+  const fallback = {
     cookies: {},
     user: null,
     updatedAt: null
-  });
+  };
+  const auth = readJson('auth.json', fallback);
+  if (!isPlainObject(auth)) return fallback;
+  return {
+    ...auth,
+    cookies: isPlainObject(auth.cookies) ? auth.cookies : {},
+    user: isPlainObject(auth.user) ? auth.user : null,
+    updatedAt: auth.updatedAt || null
+  };
 }
 
 export function saveAuth(auth) {
@@ -196,31 +357,78 @@ export function clearAuth() {
 }
 
 export function getHistory() {
-  return readJson('history.json', {
+  const fallback = {
     // key: dynId or `reserve_${sid}`
     participated: {},
     // daily counters: { 'YYYY-MM-DD': { dynamic: 0, reserve: 0 } }
     dailyStats: {},
     // detected wins
     wins: []
-  });
+  };
+  const history = readJson('history.json', fallback);
+  if (!isPlainObject(history)) return fallback;
+
+  const participated = {};
+  if (isPlainObject(history.participated)) {
+    for (const [key, raw] of Object.entries(history.participated)) {
+      if (!isPlainObject(raw)) continue;
+      participated[key] = {
+        ...raw,
+        uniqueKey: raw.uniqueKey || key,
+        repostDynId: raw.repostDynId || '',
+        followed: Boolean(raw.followed),
+        followedByTool: Boolean(raw.followedByTool),
+        liked: Boolean(raw.liked),
+        commented: Boolean(raw.commented),
+        reserved: Boolean(raw.reserved),
+        cleaned: Boolean(raw.cleaned),
+        winChecked: Boolean(raw.winChecked),
+        won: Boolean(raw.won)
+      };
+    }
+  }
+
+  const dailyStats = {};
+  if (isPlainObject(history.dailyStats)) {
+    for (const [key, raw] of Object.entries(history.dailyStats)) {
+      if (!isPlainObject(raw)) continue;
+      dailyStats[key] = {
+        dynamic: Number.isFinite(Number(raw.dynamic)) ? Number(raw.dynamic) : 0,
+        reserve: Number.isFinite(Number(raw.reserve)) ? Number(raw.reserve) : 0
+      };
+    }
+  }
+
+  return {
+    ...history,
+    participated,
+    dailyStats,
+    wins: Array.isArray(history.wins) ? history.wins.filter(isPlainObject) : []
+  };
 }
 
 export function saveHistory(history) {
   writeJson('history.json', history);
 }
 
-export function getTodayKey() {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
+export function toDateKey(date) {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
+}
+
+export function getTodayKey() {
+  return toDateKey(new Date());
 }
 
 export function getTodayStats(history = getHistory()) {
   const key = getTodayKey();
-  return history.dailyStats[key] || { dynamic: 0, reserve: 0 };
+  const stats = history?.dailyStats?.[key];
+  return {
+    dynamic: Number.isFinite(Number(stats?.dynamic)) ? Number(stats.dynamic) : 0,
+    reserve: Number.isFinite(Number(stats?.reserve)) ? Number(stats.reserve) : 0
+  };
 }
 
 export function recordParticipation(item, result) {
@@ -239,6 +447,7 @@ export function recordParticipation(item, result) {
     url: item.url,
     repostDynId: result.repostDynId || '',
     followed: Boolean(result.followed),
+    followedByTool: Boolean(result.followedByTool),
     liked: Boolean(result.liked),
     commented: Boolean(result.commented),
     reserved: Boolean(result.reserved),
@@ -257,15 +466,32 @@ export function recordParticipation(item, result) {
   } else {
     history.dailyStats[today].dynamic += 1;
   }
+  // Prune dailyStats entries older than 90 days
+  const cutoff = toDateKey(new Date(Date.now() - 90 * 86400 * 1000));
+  for (const key of Object.keys(history.dailyStats)) {
+    if (key < cutoff) delete history.dailyStats[key];
+  }
   saveHistory(history);
   return history;
 }
 
 export function getDiscovered() {
-  return readJson('discovered.json', {
+  const fallback = {
     updatedAt: null,
     items: []
-  });
+  };
+  const discovered = readJson('discovered.json', fallback);
+  if (!isPlainObject(discovered)) return fallback;
+  return {
+    ...discovered,
+    updatedAt: discovered.updatedAt || null,
+    items: Array.isArray(discovered.items)
+      ? discovered.items.filter(isPlainObject).map((item) => ({
+          ...item,
+          alreadyParticipated: Boolean(item.alreadyParticipated)
+        }))
+      : []
+  };
 }
 
 export function saveDiscovered(items) {
@@ -278,7 +504,8 @@ export function saveDiscovered(items) {
 }
 
 export function appendLog(level, message, meta = null) {
-  const logs = readJson('logs.json', []);
+  let logs = readJson('logs.json', []);
+  if (!Array.isArray(logs)) logs = [];
   logs.unshift({
     id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     time: new Date().toISOString(),
@@ -295,5 +522,18 @@ export function appendLog(level, message, meta = null) {
 
 export function getLogs(limit = 100) {
   const logs = readJson('logs.json', []);
-  return logs.slice(0, limit);
+  return Array.isArray(logs) ? logs.slice(0, limit) : [];
+}
+
+export function getSchedulerState() {
+  const state = readJson('scheduler.json', { lastRunDate: null });
+  return {
+    lastRunDate: isPlainObject(state) && typeof state.lastRunDate === 'string' ? state.lastRunDate : null
+  };
+}
+
+export function saveSchedulerState(state) {
+  writeJson('scheduler.json', {
+    lastRunDate: state?.lastRunDate || null
+  });
 }
